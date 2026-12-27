@@ -26,13 +26,13 @@ pub enum UsageError {
     Status(u16, String),
     #[error("JSON parse failed: {0}")]
     Json(#[from] serde_json::Error),
-    #[error("response missing 'five_hour' window")]
-    MissingSession,
 }
 
 #[derive(Debug, Clone)]
 pub struct UsageSnapshot {
-    pub session: WindowState,
+    /// Absent when the plan has no 5-hour limit: the endpoint then returns
+    /// `five_hour: null` and no `session` entry in `limits`.
+    pub session: Option<WindowState>,
     pub weekly: Option<WindowState>,
     pub scoped: Option<ScopedWindow>,
     pub fetched_at: DateTime<Utc>,
@@ -158,8 +158,7 @@ fn parse_body(body: &str) -> Result<UsageSnapshot, UsageError> {
         .iter()
         .find(|l| l.kind.as_deref() == Some("session"))
         .and_then(LimitPayload::to_state)
-        .or_else(|| five_hour.and_then(WindowPayload::into_state))
-        .ok_or(UsageError::MissingSession)?;
+        .or_else(|| five_hour.and_then(WindowPayload::into_state));
 
     let weekly = limits
         .iter()
@@ -321,7 +320,7 @@ mod tests {
     #[test]
     fn reads_model_name_from_limits_scope() {
         let snap = parse_body(CURRENT).expect("parse");
-        assert_eq!(snap.session.percent_left(), 2);
+        assert_eq!(snap.session.expect("session").percent_left(), 2);
         assert_eq!(snap.weekly.expect("weekly").percent_left(), 78);
 
         let scoped = snap.scoped.expect("scoped window");
@@ -332,12 +331,35 @@ mod tests {
     #[test]
     fn falls_back_to_legacy_windows_without_limits() {
         let snap = parse_body(LEGACY).expect("parse");
-        assert_eq!(snap.session.percent_left(), 60);
+        assert_eq!(snap.session.expect("session").percent_left(), 60);
         assert_eq!(snap.weekly.expect("weekly").percent_left(), 70);
 
         let scoped = snap.scoped.expect("scoped window");
         assert_eq!(scoped.label, "Sonnet");
         assert_eq!(scoped.state.percent_left(), 91);
+    }
+
+    #[test]
+    fn weekly_only_response_is_not_an_error() {
+        let body = r#"{
+            "five_hour": null,
+            "seven_day": { "utilization": 39.0, "resets_at": "2026-12-31T08:00:00+00:00" },
+            "limits": [
+                { "kind": "weekly_all",    "percent": 39, "resets_at": "2026-12-31T08:00:00+00:00", "scope": null },
+                { "kind": "weekly_scoped", "percent": 24, "resets_at": "2026-12-31T08:00:00+00:00",
+                  "scope": { "model": { "id": null, "display_name": "Fable" }, "surface": null } }
+            ]
+        }"#;
+        let snap = parse_body(body).expect("parse");
+        assert!(snap.session.is_none());
+        assert_eq!(snap.weekly.expect("weekly").percent_left(), 61);
+        assert_eq!(snap.scoped.expect("scoped window").state.percent_left(), 76);
+    }
+
+    #[test]
+    fn response_without_any_window_is_not_an_error() {
+        let snap = parse_body(r#"{ "five_hour": null, "limits": [] }"#).expect("parse");
+        assert!(snap.session.is_none() && snap.weekly.is_none() && snap.scoped.is_none());
     }
 
     #[test]
