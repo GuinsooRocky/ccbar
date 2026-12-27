@@ -279,8 +279,11 @@ fn fetch_claude_state() -> ProviderState<UsageSnapshot> {
     match usage_api::fetch_usage(&credentials.access_token) {
         Ok(snap) => {
             eprintln!(
-                "ccbar: Claude usage ok — session={:.0}% used, weekly={}, {}",
-                snap.session.fraction_used * 100.0,
+                "ccbar: Claude usage ok — session={}, weekly={}, {}",
+                snap.session
+                    .as_ref()
+                    .map(|w| format!("{:.0}%", w.fraction_used * 100.0))
+                    .unwrap_or_else(|| "n/a".into()),
                 snap.weekly
                     .as_ref()
                     .map(|w| format!("{:.0}%", w.fraction_used * 100.0))
@@ -465,7 +468,9 @@ fn populate_menu(
                 let local = snap.fetched_at.with_timezone(&chrono::Local);
                 let updated = format!("↻ {}", local.format("%H:%M"));
                 add_row(menu, mtm, &["Claude", &updated]);
-                add_window_section(menu, mtm, "Session", Some(&snap.session));
+                if let Some(session) = &snap.session {
+                    add_window_section(menu, mtm, "Session", Some(session));
+                }
                 add_window_section(menu, mtm, "Weekly", snap.weekly.as_ref());
 
                 if let Some(scoped) = &snap.scoped {
